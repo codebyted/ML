@@ -253,7 +253,7 @@ elif page == "🔧 Train Model":
             "CUSTOM_CSV":    "Custom dataset — any CSV, TXT, or ARFF file",
         }[x])
 
-    custom_path = None
+    uploaded_custom = None
     custom_label_col = "label"
     custom_normal_values_str = "normal,benign"
 
@@ -273,12 +273,6 @@ elif page == "🔧 Train Model":
                 "What value means 'normal' traffic?", value="normal,benign",
                 help="Comma-separated. Everything else is treated as an attack."
             )
-            if uploaded_custom is not None:
-                tmp = tempfile.NamedTemporaryFile(
-                    suffix=Path(uploaded_custom.name).suffix, delete=False
-                )
-                tmp.write(uploaded_custom.getvalue()); tmp.close()
-                custom_path = tmp.name
 
     st.markdown("---")
 
@@ -354,7 +348,16 @@ elif page == "🔧 Train Model":
             prog_bar.progress(stage_idx[0] / (len(stages) - 1))
 
         t0 = time.time()
+        custom_path = None
         try:
+            if uploaded_custom is not None:
+                # Streamlit reruns this script on every widget change, so the
+                # upload is written to disk only here and removed afterwards.
+                with tempfile.NamedTemporaryFile(
+                    suffix=Path(uploaded_custom.name).suffix, delete=False
+                ) as tmp:
+                    tmp.write(uploaded_custom.getvalue())
+                custom_path = tmp.name
             result = nids.run_full_pipeline(
                 dataset_type=dataset_type, data_dir=DATA_DIR,
                 feature_selection_method=feature_selection,
@@ -402,6 +405,9 @@ elif page == "🔧 Train Model":
         except Exception as e:
             st.error(f"Training failed: {e}")
             st.exception(e)
+        finally:
+            if custom_path:
+                Path(custom_path).unlink(missing_ok=True)
 
     elif st.session_state.pipeline_result:
         m = st.session_state.pipeline_result["eval_results"]["metrics"]
