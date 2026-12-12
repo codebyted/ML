@@ -10,7 +10,6 @@ Run:
 from __future__ import annotations
 
 import io
-import json
 import time
 import tempfile
 from pathlib import Path
@@ -76,7 +75,8 @@ section[data-testid="stSidebar"] * { color: #dce9f5 !important; }
 # ─────────────────────────────────────────────────────────────────────────────
 # Session state
 # ─────────────────────────────────────────────────────────────────────────────
-for _k, _v in {"pipeline_result": None, "artifacts": None, "log_lines": []}.items():
+for _k, _v in {"pipeline_result": None, "artifacts": None, "log_lines": [],
+               "demo_scan": False}.items():
     if _k not in st.session_state:
         st.session_state[_k] = _v
 
@@ -213,7 +213,7 @@ It was trained on real-world attack datasets and can recognize:
         else:
             st.info("No model trained yet. Go to **🔧 Train Model** to get started.")
 
-        if st.button("🔄 Load saved model", use_container_width=True):
+        if st.button("🔄 Load saved model", width="stretch"):
             try:
                 st.session_state.artifacts = nids.load_artifacts(ARTIFACT_DIR)
                 st.success("Model loaded.")
@@ -253,7 +253,7 @@ elif page == "🔧 Train Model":
             "CUSTOM_CSV":    "Custom dataset — any CSV, TXT, or ARFF file",
         }[x])
 
-    custom_path = None
+    uploaded_custom = None
     custom_label_col = "label"
     custom_normal_values_str = "normal,benign"
 
@@ -273,12 +273,6 @@ elif page == "🔧 Train Model":
                 "What value means 'normal' traffic?", value="normal,benign",
                 help="Comma-separated. Everything else is treated as an attack."
             )
-            if uploaded_custom is not None:
-                tmp = tempfile.NamedTemporaryFile(
-                    suffix=Path(uploaded_custom.name).suffix, delete=False
-                )
-                tmp.write(uploaded_custom.getvalue()); tmp.close()
-                custom_path = tmp.name
 
     st.markdown("---")
 
@@ -339,7 +333,7 @@ elif page == "🔧 Train Model":
     # ── Run training ───────────────────────────────────────────────────────
     st.subheader("3. Train")
 
-    if st.button("🚀 Start Training", type="primary", use_container_width=True):
+    if st.button("🚀 Start Training", type="primary", width="stretch"):
         st.session_state.log_lines = []
         log_area = st.empty()
         prog_bar  = st.progress(0)
@@ -354,7 +348,16 @@ elif page == "🔧 Train Model":
             prog_bar.progress(stage_idx[0] / (len(stages) - 1))
 
         t0 = time.time()
+        custom_path = None
         try:
+            if uploaded_custom is not None:
+                # Streamlit reruns this script on every widget change, so the
+                # upload is written to disk only here and removed afterwards.
+                with tempfile.NamedTemporaryFile(
+                    suffix=Path(uploaded_custom.name).suffix, delete=False
+                ) as tmp:
+                    tmp.write(uploaded_custom.getvalue())
+                custom_path = tmp.name
             result = nids.run_full_pipeline(
                 dataset_type=dataset_type, data_dir=DATA_DIR,
                 feature_selection_method=feature_selection,
@@ -402,6 +405,9 @@ elif page == "🔧 Train Model":
         except Exception as e:
             st.error(f"Training failed: {e}")
             st.exception(e)
+        finally:
+            if custom_path:
+                Path(custom_path).unlink(missing_ok=True)
 
     elif st.session_state.pipeline_result:
         m = st.session_state.pipeline_result["eval_results"]["metrics"]
@@ -447,7 +453,7 @@ elif page == "📊 Data Explorer":
         st.progress(attack_cnt / total if total else 0,
                     text=f"🔴 Attack traffic: {attack_cnt:,} records ({attack_cnt/total:.1%})")
         fig = nids.plot_target_distribution(raw_df, label_col="label")
-        st.pyplot(fig, use_container_width=True)
+        st.pyplot(fig, width="stretch")
         plt.close(fig)
 
         if "raw_label" in result["raw_df"].columns:
@@ -463,7 +469,7 @@ elif page == "📊 Data Explorer":
         if eda["missing_values"]:
             st.warning(f"Missing values found in {len(eda['missing_values'])} columns:")
             st.dataframe(pd.DataFrame.from_dict(eda["missing_values"], orient="index",
-                         columns=["Missing count"]), use_container_width=True)
+                         columns=["Missing count"]), width="stretch")
         else:
             st.success("No missing values — dataset is clean.")
 
@@ -475,16 +481,16 @@ elif page == "📊 Data Explorer":
 
     st.markdown("---")
     with st.expander("🔬 View raw data sample (first 200 rows)"):
-        st.dataframe(raw_df.head(200), use_container_width=True)
+        st.dataframe(raw_df.head(200), width="stretch")
 
     with st.expander("📐 Feature statistics"):
         st.dataframe(raw_df.select_dtypes(include=[np.number]).describe().T.round(4),
-                     use_container_width=True)
+                     width="stretch")
 
     with st.expander("🌡️ Correlation map (how features relate to each other)"):
         with st.spinner("Building correlation map…"):
             fig_corr = nids.plot_correlation_heatmap(raw_df)
-        st.pyplot(fig_corr, use_container_width=True)
+        st.pyplot(fig_corr, width="stretch")
         plt.close(fig_corr)
         st.caption("High correlation (dark red/blue) means two features carry similar information. "
                    "The model uses feature selection to avoid redundancy.")
@@ -516,7 +522,7 @@ elif page == "📈 Feature Importance":
             n_top = st.slider("Show top N features", 5, min(40, len(imp_df)), 20)
             fig = nids.plot_feature_importance(imp_df, top_n=n_top,
                                                title="Most Important Network Measurements")
-            st.pyplot(fig, use_container_width=True)
+            st.pyplot(fig, width="stretch")
             plt.close(fig)
         else:
             st.info("Feature importance plot requires 'random_forest' feature selection method.")
@@ -553,7 +559,7 @@ elif page == "📈 Feature Importance":
     st.markdown("---")
     if imp_df is not None:
         with st.expander("Full feature importance table"):
-            st.dataframe(imp_df, use_container_width=True)
+            st.dataframe(imp_df, width="stretch")
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -595,7 +601,7 @@ elif page == "🎯 Model Results":
     with col1:
         st.subheader("What the model got right and wrong")
         fig_cm = nids.plot_confusion_matrix(cm)
-        st.pyplot(fig_cm, use_container_width=True)
+        st.pyplot(fig_cm, width="stretch")
         plt.close(fig_cm)
 
         tn, fp, fn, tp = cm.ravel()
@@ -617,7 +623,7 @@ elif page == "🎯 Model Results":
     with col2:
         st.subheader("Precision vs. Detection Rate trade-off")
         fig_pr = nids.plot_precision_recall_curve(yt, yp)
-        st.pyplot(fig_pr, use_container_width=True)
+        st.pyplot(fig_pr, width="stretch")
         plt.close(fig_pr)
 
         st.caption(
@@ -628,7 +634,7 @@ elif page == "🎯 Model Results":
 
         if len(np.unique(yt)) > 1:
             fig_roc = nids.plot_roc_curve(yt, yp)
-            st.pyplot(fig_roc, use_container_width=True)
+            st.pyplot(fig_roc, width="stretch")
             plt.close(fig_roc)
 
     st.markdown("---")
@@ -643,7 +649,7 @@ elif page == "🎯 Model Results":
             st.metric(k, f"{v:.4f}")
         cr  = ev["classification_report"]
         cdf = pd.DataFrame(cr).T.drop(index=["accuracy"], errors="ignore").round(4)
-        st.dataframe(cdf, use_container_width=True)
+        st.dataframe(cdf, width="stretch")
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -680,12 +686,21 @@ automatically and only use the feature columns.
             help="NSL-KDD .txt and .arff files are fully supported alongside CSV."
         )
 
-    # Demo button
-    if uploaded is None and st.session_state.pipeline_result is not None:
+    # Demo button. The choice is kept in session state: a plain button is only
+    # True for one rerun, so moving the sensitivity slider used to clear the demo.
+    if uploaded is not None:
+        st.session_state.demo_scan = False
+    elif st.session_state.pipeline_result is not None:
         if st.button("🎮 Demo: scan 200 records from the training test set"):
-            X_test = st.session_state.pipeline_result["X_test"]
+            st.session_state.demo_scan = True
+        if st.session_state.demo_scan:
+            result = st.session_state.pipeline_result
+            demo = result["X_test"].head(200).copy()
+            # Include the original labels so attack types can be explained
+            if "raw_label_test" in result:
+                demo["label"] = result["raw_label_test"].head(200).to_numpy()
             buf = io.BytesIO()
-            X_test.head(200).to_csv(buf, index=False)
+            demo.to_csv(buf, index=False)
             buf.seek(0)
             uploaded = buf
             uploaded.name = "demo_sample.csv"
@@ -794,7 +809,7 @@ automatically and only use the feature columns.
         styled = (display_df[show_cols]
                   .style.apply(_row_color, axis=1)
                   .format({"attack_probability": "{:.1%}"}))
-        st.dataframe(styled, use_container_width=True, height=420)
+        st.dataframe(styled, width="stretch", height=420)
 
         # ── Attack explanation panel ────────────────────────────────────────
         if n_attack > 0:
@@ -820,7 +835,7 @@ automatically and only use the feature columns.
             data=csv_out,
             file_name="cybershield_scan_results.csv",
             mime="text/csv",
-            use_container_width=True,
+            width="stretch",
         )
 
     except ValueError as e:
@@ -857,7 +872,7 @@ elif page == "📋 Training History":
                 "Precision": f"{r['metrics'].get('Precision', 0):.1%}",
                 "F1-score":  f"{r['metrics'].get('F1-score', 0):.1%}",
             })
-        st.dataframe(pd.DataFrame(rows), use_container_width=True)
+        st.dataframe(pd.DataFrame(rows), width="stretch")
 
         st.markdown("---")
         st.subheader("Detailed run view")
@@ -949,4 +964,4 @@ that classifies network connections as normal or malicious using a Random Forest
         sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
         ref_df["_sev_order"] = ref_df["Severity"].map(sev_order).fillna(9)
         ref_df = ref_df.sort_values("_sev_order").drop(columns=["_sev_order"])
-        st.dataframe(ref_df, use_container_width=True, height=500)
+        st.dataframe(ref_df, width="stretch", height=500)

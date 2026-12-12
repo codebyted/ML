@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.env
+.streamlit/secrets.toml
+.DS_Store
+Thumbs.db
+
+# Large datasets: download them into DATA/ (see DATA/README.md)
+DATA/*
+!DATA/README.md
+
+# Created by training
+artifacts/
+training_logs/
