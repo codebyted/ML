@@ -158,17 +158,36 @@ FAMILY_DESCRIPTIONS = {
 }
 
 
+UNKNOWN_ATTACK = {"family": "Unknown", "severity": "high",
+                  "desc": "Unrecognized attack pattern. Treat as high severity until confirmed safe."}
+
+
+def _label_key(label) -> str:
+    """Lowercase letters and digits only: "Web Attack \x96 Brute Force" -> "webattackbruteforce".
+
+    CICIDS2017 labels use an en dash that often arrives garbled (cp1252 vs
+    UTF-8), and NSL-KDD/KDD99 labels can end with a dot ("normal.").
+    """
+    return "".join(ch for ch in str(label).lower() if ch.isalnum())
+
+
+_KNOWLEDGE_BY_KEY = {_label_key(k): v for k, v in ATTACK_KNOWLEDGE.items()}
+
+
 def get_attack_info(raw_label: str) -> dict:
     """Return human-readable attack info for a raw label string."""
-    key = str(raw_label).strip().lower()
-    if key in ATTACK_KNOWLEDGE:
-        return ATTACK_KNOWLEDGE[key]
-    # Partial match (e.g. "Web Attack – Brute Force" contains "brute force")
-    for pattern, info in ATTACK_KNOWLEDGE.items():
-        if pattern in key or key in pattern:
+    key = _label_key(raw_label)
+    if not key:
+        # No label to look up. (An empty key used to match the first entry,
+        # "normal", so attacks were described as legitimate traffic.)
+        return UNKNOWN_ATTACK
+    if key in _KNOWLEDGE_BY_KEY:
+        return _KNOWLEDGE_BY_KEY[key]
+    # Partial match (e.g. "DoS Hulk (variant)" contains "dos hulk")
+    for pattern, info in _KNOWLEDGE_BY_KEY.items():
+        if pattern in key or (len(key) >= 3 and key in pattern):
             return info
-    return {"family": "Unknown", "severity": "high",
-            "desc": "Unrecognized attack pattern. Treat as high severity until confirmed safe."}
+    return UNKNOWN_ATTACK
 
 
 def risk_level_from_proba(prob: float, threshold: float = 0.5) -> str:
@@ -384,6 +403,11 @@ def load_dataset(
 # ---------------------------------------------------------------------------
 # EDA
 # ---------------------------------------------------------------------------
+# Text columns are "object" in pandas 2 and "str" in pandas 3; include both,
+# plus "category", so categorical features are never dropped silently.
+CATEGORICAL_DTYPES = ["object", "string", "category"]
+
+
 def eda_summary(df: pd.DataFrame, label_col: str = "label") -> dict:
     missing = df.isnull().sum()
     missing = missing[missing > 0].sort_values(ascending=False)
@@ -396,7 +420,7 @@ def eda_summary(df: pd.DataFrame, label_col: str = "label") -> dict:
         "target_distribution": ({str(k): int(v) for k, v in df[label_col].value_counts().items()}
                                 if label_col in df.columns else {}),
         "memory_mb": float(df.memory_usage(deep=True).sum() / 1024 ** 2),
-        "categorical_features": df.select_dtypes(include=["object"]).columns.tolist(),
+        "categorical_features": df.select_dtypes(include=CATEGORICAL_DTYPES).columns.tolist(),
         "numeric_feature_count": int(len(df.select_dtypes(include=[np.number]).columns)),
     }
 
@@ -475,7 +499,7 @@ def split_data(train_df, test_df, test_size=0.25, random_state=RANDOM_SEED, labe
 # Preprocessing
 # ---------------------------------------------------------------------------
 def build_preprocessor(X_train: pd.DataFrame) -> ColumnTransformer:
-    cat_cols = X_train.select_dtypes(include=["object"]).columns.tolist()
+    cat_cols = X_train.select_dtypes(include=CATEGORICAL_DTYPES).columns.tolist()
     num_cols = X_train.select_dtypes(include=[np.number]).columns.tolist()
     return ColumnTransformer([
         ("num", StandardScaler(), num_cols),
@@ -758,15 +782,23 @@ def predict_network_flow(
     result["predicted_label"]    = np.where(pred == 1, "Attack", "Normal")
     result["risk_level"]         = [risk_level_from_proba(p, threshold) for p in proba]
 
-    # Enrich with human-readable attack knowledge
+    # Enrich with human-readable attack knowledge. The attack type comes from
+    # the file's own label column when it has one (e.g. "neptune" in NSL-KDD);
+    # the model itself only predicts Normal vs Attack.
+    label_col = next((c for c in ("raw_label", "label", "Label", "class", "Class")
+                      if c in result.columns), None)
+    labels = result[label_col].astype(str).tolist() if label_col else [None] * len(pred)
     families, descs, severities = [], [], []
-    for i, (p, label) in enumerate(zip(pred, result.get("raw_label", [""] * len(pred))
-                                       if "raw_label" in result.columns
-                                       else [""] * len(pred))):
+    for p, label, risk in zip(pred, labels, result["risk_level"]):
         if p == 0:
             families.append("Normal"); descs.append("No threat detected."); severities.append("none")
+        elif label is None:
+            families.append("Unknown")
+            descs.append("Flagged as an attack. The file has no label column, so the attack "
+                         "type is unknown; the severity follows the model's risk level.")
+            severities.append(risk.lower())
         else:
-            info = get_attack_info(str(label))
+            info = get_attack_info(label)
             families.append(info["family"]); descs.append(info["desc"]); severities.append(info["severity"])
 
     result["attack_family"]      = families
@@ -828,10 +860,12 @@ def run_full_pipeline(
         tr = split_input[raw_df["__predefined_split__"] == "train"]
         te = split_input[raw_df["__predefined_split__"] == "test"]
         X_train, X_test, y_train, y_test, split_note = split_data(tr, te)
+        raw_label_test = te["raw_label"].reset_index(drop=True)
     else:
         X_train, X_test, y_train, y_test, split_note = split_data(
             split_input, None, test_size=test_size
         )
+        raw_label_test = split_input.loc[X_test.index, "raw_label"]
 
     _p("Fitting preprocessing (scale + encode on train only)…")
     preprocessor = build_preprocessor(X_train)
@@ -871,6 +905,7 @@ def run_full_pipeline(
         "raw_df": raw_df, "eda": eda, "target_distribution": target_dist,
         "split_note": split_note,
         "X_train": X_train, "X_test": X_test, "y_train": y_train, "y_test": y_test,
+        "raw_label_test": raw_label_test,  # original attack names, aligned with X_test
         "encoded_feature_names": enc_names, "selected_features": sel_feats,
         "importances_df": importances_df, "model": model,
         "best_params": best_params, "best_cv_score": best_cv,
